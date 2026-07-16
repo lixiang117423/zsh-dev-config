@@ -39,6 +39,15 @@ cmd_export() {
     fi
   done
 
+  # .zshrc 原样快照
+  local zshrc_src="${EXPORT_ZSHRC:-$HOME/.zshrc}"
+  if [[ -r "$zshrc_src" ]]; then
+    cp -f "$zshrc_src" "$REPO_ROOT/zshrc"
+    log "已快照 zshrc"
+  else
+    warn "~/.zshrc 不存在，跳过"
+  fi
+
   # 98-local.zsh：生成脱敏模板
   local local_src="$src_dir/98-local.zsh"
   if [[ -r "$local_src" ]]; then
@@ -53,7 +62,7 @@ cmd_export() {
     warn "98-local.zsh 不存在，跳过模板生成"
   fi
 
-  log "✓ export 完成（$count 个文件）"
+  log "✓ export 完成（$count 个函数文件 + zshrc）"
   warn "请核对 shell/98-local.zsh.template 不含真实 token/密码/内网地址，再提交"
   return 0
 }
@@ -67,25 +76,39 @@ cmd_apply() {
   log "==> apply 到 $dest_dir"
   mkdir -p "$dest_dir"
 
-  local count=0
+  local installed=0 skipped=0
   for f in "${SYNC_FILES[@]}"; do
     local src="$REPO_ROOT/shell/$f"
     [[ -r "$src" ]] || { warn "仓库缺少 $f，跳过"; continue; }
-    install_file "$src" "$dest_dir/$f" 644 || return 1
-    ((count++))
+    install_file "$src" "$dest_dir/$f" 644
+    case $? in
+      0) ((installed++)) ;;
+      2) ((skipped++)) ;;
+    esac
   done
+
+  # .zshrc：部署到 ~/.zshrc（不在 functions 目录）
+  if [[ -r "$REPO_ROOT/zshrc" ]]; then
+    install_file "$REPO_ROOT/zshrc" "${ZSHRC:-$HOME/.zshrc}" 644
+    case $? in
+      0) ((installed++)) ;;
+      2) ((skipped++)) ;;
+    esac
+  fi
 
   # 98-local.zsh：存在则跳过（保护本地配置），缺失则从模板安装
   if [[ -e "$dest_dir/98-local.zsh" ]]; then
     log "98-local.zsh 已存在，跳过（不覆盖本地配置）"
   elif [[ -r "$REPO_ROOT/shell/98-local.zsh.template" ]]; then
-    install_file "$REPO_ROOT/shell/98-local.zsh.template" "$dest_dir/98-local.zsh" 600 || return 1
+    install_file_force "$REPO_ROOT/shell/98-local.zsh.template" "$dest_dir/98-local.zsh" 600 || return 1
     warn "已从模板安装 98-local.zsh（权限 600）；请手动填入本地路径和 token"
+    ((installed++))
   else
     warn "模板 98-local.zsh.template 缺失，跳过"
   fi
 
-  log "✓ apply 完成（$count 个文件）"
+  log "✓ apply 完成（安装 $installed，跳过 $skipped）"
+  [[ $skipped -gt 0 ]] && warn "有 $skipped 个文件因本地修改被跳过，请手动处理（见上方警告）"
   return 0
 }
 
@@ -110,6 +133,9 @@ cmd_check() {
   for f in "${SYNC_FILES[@]}"; do
     _cmp "$REPO_ROOT/shell/$f" "$dest_dir/$f"
   done
+
+  # .zshrc
+  _cmp "$REPO_ROOT/zshrc" "${ZSHRC:-$HOME/.zshrc}"
 
   # 98-local.zsh：仅存在性检查
   if [[ -e "$dest_dir/98-local.zsh" ]]; then

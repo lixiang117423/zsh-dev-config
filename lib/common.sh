@@ -9,14 +9,38 @@ file_mode() {
   { stat -f '%Lp' "$1" 2>/dev/null || stat -c '%a' "$1" 2>/dev/null; } | head -1
 }
 
-# 覆盖式安装单文件：建父目录 → cp → chmod
+# 增量安装单文件：目标不存在或内容相同→安装；目标存在且内容不同→警告跳过
+# 返回 0=已安装, 1=错误, 2=跳过（有本地修改）
 install_file() {
+  local src="$1" dest="$2" mode="${3:-644}"
+  [[ -r "$src" ]] || { err "源文件缺失: $src"; return 1; }
+
+  if [[ -e "$dest" ]]; then
+    if diff -q "$src" "$dest" >/dev/null 2>&1; then
+      log "跳过（无变化） $dest"
+      return 0
+    else
+      warn "跳过（有本地修改） $dest"
+      return 2
+    fi
+  fi
+
+  mkdir -p "$(dirname "$dest")"
+  cp -f "$src" "$dest" || { err "写入失败: $dest"; return 1; }
+  chmod "$mode" "$dest" || { err "chmod 失败: $dest"; return 1; }
+  log "已部署 $dest"
+  return 0
+}
+
+# 覆盖式安装（用于明确需要强制覆盖的场景）
+install_file_force() {
   local src="$1" dest="$2" mode="${3:-644}"
   [[ -r "$src" ]] || { err "源文件缺失: $src"; return 1; }
   mkdir -p "$(dirname "$dest")"
   cp -f "$src" "$dest" || { err "写入失败: $dest"; return 1; }
   chmod "$mode" "$dest" || { err "chmod 失败: $dest"; return 1; }
   log "已部署 $dest"
+  return 0
 }
 
 # 需要跳过的文件列表（由 claude-dev-config 管理或纯本地文件）
