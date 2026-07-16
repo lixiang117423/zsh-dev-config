@@ -1,0 +1,366 @@
+# =============================================================================
+#  98-local.zsh - 本地特有配置（仅 macOS 本地使用）
+#  Local-specific Configuration (macOS Local Only)
+#  注意：此文件不会被同步到超算，避免本地函数被覆盖
+# =============================================================================
+
+# -----------------------------------------------------------------------------
+#  路径变量 (Path Variables) - 集中管理，避免散落各处的硬编码用户路径
+# -----------------------------------------------------------------------------
+# CLUSTER_HOME: 超算家目录（offline），多处引用；换路径/账号只改这一处
+export CLUSTER_HOME="<填入超算家目录路径>"
+# NUTSTORE_ROOT: 坚果云同步根目录
+export NUTSTORE_ROOT="${HOME}/NutstoreFiles"
+
+# -----------------------------------------------------------------------------
+#  本地特有别名 (Local-specific Aliases)
+# -----------------------------------------------------------------------------
+alias wsl="\1<host>
+alias cdpy="cd ${NUTSTORE_ROOT}/03.编程相关/biopytools"
+alias cdr="cd ${NUTSTORE_ROOT}/03.编程相关/bioRtools"
+alias edge="${HOME}/software/edgeturbo/edgeturbo-client/edgeturbo"
+
+# -----------------------------------------------------------------------------
+#  集群登录 (Cluster Login) - 一条命令登录超算并自动敲 zsh 消除乱码
+# -----------------------------------------------------------------------------
+# 工作日（单位）WSL 跳板可达 -> 经跳板连超算；周末（家）WSL 不可达 -> 直连。
+# 探测复用 ssh config 的 wsl host，避免硬编码内网 IP。
+# 超算首个 zsh 会乱码，手动再敲一次 zsh 才正常。登录后在终端窗口用 osascript 模拟键盘敲
+# zsh+回车（GUI 层注入，时机同手动，避开 expect pty 闪退）。
+__cluster_login() {
+    local target="$1"
+    local proxy=()
+    # 2 秒超时探测 WSL 可达性；BatchMode 防止 key 失效时意外卡在密码框
+    if ssh -o ConnectTimeout=2 -o BatchMode=yes wsl true 2>/dev/null; then
+        proxy=(-J wsl)
+    fi
+    # 后台延时注入：等登录 + 首个 zsh 就绪后，向当前终端窗口敲 zsh+回车
+    # 延迟可调：CLUSTER_LOGIN_ZSH_DELAY=N（默认 2 秒，敲早就调小、敲晚了调大）
+    (
+        sleep "${CLUSTER_LOGIN_ZSH_DELAY:-2}"
+        osascript <<'OSA' 2>/dev/null
+tell application "System Events"
+    keystroke "zsh"
+    delay 0.2
+    keystroke return
+end tell
+OSA
+    ) &!
+    local _inject_pid=$!
+    \1<host> "${proxy[@]}" "$target"
+    # 退出登录后取消尚未触发的注入，避免敲到本地终端
+    kill "$_inject_pid" 2>/dev/null
+}
+# 04-aliases.zsh 先定义了 off/on 的 ssh alias，须先清除才能用函数覆盖
+unalias off on 2>/dev/null
+off() { __cluster_login offline; }   # offline 登录节点 (13304)
+on()  { __cluster_login online;  }   # online 登录节点 (13333)
+
+# -----------------------------------------------------------------------------
+#  系统工具函数 (System Tools Functions) - 本地 miniforge3 版本
+# -----------------------------------------------------------------------------
+# btop: 优先使用系统命令，否则尝试本地 conda 环境
+unalias top 2>/dev/null
+top() {
+    if command -v btop >/dev/null 2>&1; then
+        command btop "$@"
+    elif [[ -f "$HOME/miniforge3/envs/BioinfTools/bin/btop" ]]; then
+        "$HOME/miniforge3/envs/BioinfTools/bin/btop" "$@"
+    else
+        echo "错误: 找不到 btop 命令"
+        return 1
+    fi
+}
+
+# trash-put: 优先使用系统命令，否则尝试本地 conda 环境
+unalias trash-put 2>/dev/null
+trash-put() {
+    if command -v trash-put >/dev/null 2>&1; then
+        command trash-put "$@"
+    elif [[ -f "$HOME/miniforge3/envs/Augustus_v.3.5.0/bin/trash-put" ]]; then
+        "$HOME/miniforge3/envs/Augustus_v.3.5.0/bin/trash-put" "$@"
+    else
+        echo "错误: 找不到 trash-put 命令"
+        return 1
+    fi
+}
+
+# -----------------------------------------------------------------------------
+#  剪贴板工具 (Clipboard Tools) - macOS 特有
+# -----------------------------------------------------------------------------
+# 复制文件绝对路径到剪贴板
+cpp() {
+  if [ -z "$1" ]; then
+    echo "用法: cpp <文件或目录名>"
+    return 1
+  fi
+
+  if [ ! -e "$1" ]; then
+    echo "错误: '$1' 不存在。"
+    return 1
+  fi
+
+  local abs_path=$(realpath "$1")
+
+  # macOS 优先使用 pbcopy
+  if command -v pbcopy >/dev/null 2>&1; then
+    echo -n "$abs_path" | pbcopy
+    echo "已复制到剪贴板: $abs_path"
+  elif command -v xclip >/dev/null 2>&1; then
+    echo -n "$abs_path" | xclip --selection clipboard
+    echo "已复制到剪贴板 (xclip): $abs_path"
+  elif command -v clip.exe >/dev/null 2>&1; then
+    echo -n "$abs_path" | clip.exe
+    echo "已复制到剪贴板 (WSL): $abs_path"
+  else
+    echo "警告: 未找到剪贴板工具"
+    echo "路径: $abs_path"
+  fi
+}
+
+# 复制当前路径到剪贴板（Tabby Terminal OSC 52 序列）
+kk() {
+    local path=$(realpath "$@")
+    echo "$path"
+    printf "\033]52;c;$(printf "%s" "$path" | ${MINIFORGE3_DIR:-$HOME/miniforge3}/bin/python3 -c "import sys, base64; print(base64.b64encode(sys.stdin.buffer.read()).decode(), end='')")\a"
+}
+
+# 增强 pwd 命令：显示当前路径并自动复制到剪贴板
+pwd() {
+    local path=$(builtin pwd)
+    echo "$path"
+    printf "\033]52;c;$(printf "%s" "$path" | ${MINIFORGE3_DIR:-$HOME/miniforge3}/bin/python3 -c "import sys, base64; print(base64.b64encode(sys.stdin.buffer.read()).decode(), end='')")\a"
+}
+
+# -----------------------------------------------------------------------------
+#  文件传输工具 (File Transfer Tools)
+# -----------------------------------------------------------------------------
+# 上传文件到超算 (offline)
+# 支持通配符和多个文件：upload "Gap*" dest 或 upload file1 file2 dest
+upload() {
+  if [[ $# -lt 2 ]]; then
+    echo "错误: 请提供本地文件路径和远程目标路径。"
+    echo "用法: upload <本地文件> <远程目标路径>"
+    echo "示例: upload file.txt ${CLUSTER_HOME}/data/"
+    echo "示例: upload \"Gap*\" ${CLUSTER_HOME}/data/"
+    echo "示例: upload Gap* ${CLUSTER_HOME}/data/  (通配符自动展开)"
+    return 1
+  fi
+
+  # 最后一个参数是目标路径
+  local remote_dest="${@[-1]}"
+
+  # 其他所有参数都是源文件/模式
+  local -a sources=("${@[1,-2]}")
+
+  # 检查所有源文件是否存在
+  local -a files_to_upload
+  for src in "${sources[@]}"; do
+    if [[ -e "$src" ]]; then
+      files_to_upload+=("$src")
+    else
+      echo "警告: 跳过不存在的文件: $src"
+    fi
+  done
+
+  if [[ ${#files_to_upload[@]} -eq 0 ]]; then
+    echo "错误: 没有找到有效的文件。"
+    return 1
+  fi
+
+  echo "==> 准备上传 ${#files_to_upload[@]} 个文件到 offline:${remote_dest}"
+  rsync -avz --partial --progress ${files_to_upload[@]} "offline:${remote_dest}"
+}
+
+# 从超算下载文件 (offline)
+copy() {
+  if [[ -z "$1" ]]; then
+    echo "错误: 请提供远程文件的路径。"
+    echo "用法: copy <远程文件路径> [本地目标路径]"
+    echo "示例: copy ${CLUSTER_HOME}/data/file.txt ./"
+    return 1
+  fi
+
+  local remote_path="$1"
+  local local_dest="${2:-.}"
+
+  echo "==> 从 offline:${remote_path} 同步到 ${local_dest}"
+  rsync -avz --partial --progress "offline:${remote_path}" "${local_dest}"
+}
+
+# 上传文件到 WSL
+uploadWSL() {
+  if [[ -z "$1" || -z "$2" ]]; then
+    echo "错误: 请提供本地文件路径和远程目标路径。"
+    echo "用法: uploadWSL <本地文件> <WSL目标路径>"
+    echo "示例: uploadWSL file.txt ~/data/"
+    return 1
+  fi
+
+  local local_file="$1"
+  local wsl_dest="$2"
+
+  if [[ ! -e "$local_file" ]]; then
+    echo "错误: 本地文件 '$local_file' 不存在。"
+    return 1
+  fi
+
+  echo "==> 上传 ${local_file} 到 wsl:${wsl_dest}"
+  rsync -avz --partial --progress "$local_file" "wsl:${wsl_dest}"
+}
+
+# 从 WSL 下载文件
+copyWSL() {
+  if [[ -z "$1" ]]; then
+    echo "错误: 请提供 WSL 远程文件的路径。"
+    echo "用法: copyWSL <WSL文件路径> [本地目标路径]"
+    echo "示例: copyWSL ~/data/file.txt ./"
+    return 1
+  fi
+
+  local wsl_path="$1"
+  local local_dest="${2:-.}"
+
+  echo "==> 从 wsl:${wsl_path} 同步到 ${local_dest}"
+  rsync -avz --partial --progress "wsl:${wsl_path}" "${local_dest}"
+}
+
+# 从超算同步 biopytools 代码到本地（排除版本控制文件）
+copybiopytools() {
+  local remote_host="offline"
+  local remote_path="${CLUSTER_HOME}/software/biopytools"
+  local local_path="${NUTSTORE_ROOT}/03.编程相关/biopytools"
+
+  echo "🚀 开始从 ${remote_host} 同步 biopytools..."
+  echo "   源: ${remote_host}:${remote_path}"
+  echo "   目标: ${local_path}"
+  echo ""
+
+  # 确保本地目录存在
+  mkdir -p "$local_path"
+
+  # 使用 rsync 同步，排除版本控制相关文件
+  # ⚠️ 关键：必须排除 .git/，否则超算上较旧的 .git 会覆盖本地正确的 .git，导致已推送的提交在本地丢失/分叉
+  rsync -avz --partial --progress \
+    --exclude='.git/' \
+    --exclude='.gitignore' \
+    --exclude='.claude/' \
+    --exclude='CHANGELOG.md' \
+    --exclude='pyproject.toml' \
+    --exclude='README.md' \
+    --exclude='requirements.txt' \
+    --exclude='__pycache__/' \
+    --exclude='*.pyc' \
+    "${remote_host}:${remote_path}/" \
+    "$local_path/"
+
+  if [ $? -eq 0 ]; then
+    echo ""
+    echo "✅ 同步完成！"
+    echo "💡 已排除: .git/, .gitignore, .claude/, CHANGELOG.md, pyproject.toml, README.md, requirements.txt, __pycache__/, *.pyc"
+  else
+    echo ""
+    echo "❌ 同步失败，请检查网络连接和 SSH 配置"
+    return 1
+  fi
+}
+
+# -----------------------------------------------------------------------------
+#  生物信息学工具 (Bioinformatics Tools) - 本地 Aspera 配置
+# -----------------------------------------------------------------------------
+sra_dl() {
+  if [[ -z "$1" ]]; then
+    echo "错误: 请提供远程文件路径。"
+    echo "用法: sra_dl <远程文件路径> [本地存放目录]"
+    return 1
+  fi
+
+  local base_ascp_cmd="ascp -T -k 1 -l 300m -P 33001 -i ~/miniforge3/envs/aspera_v.3.9.6/etc/asperaweb_id_dsa.openssh"
+  local server_info="era-fasp@fasp.sra.ebi.ac.uk:"
+  local remote_file_path="$1"
+  local local_destination_path="${2:-.}"
+
+  echo "==> 准备下载: ${remote_file_path}"
+  echo "==> 保存到: ${local_destination_path}"
+
+  eval "${base_ascp_cmd} ${server_info}${remote_file_path} \"${local_destination_path}\""
+}
+
+# -----------------------------------------------------------------------------
+#  文献转换工具 (Paper Conversion) - MinerU PDF -> Markdown
+# -----------------------------------------------------------------------------
+# pdf2md 已统一至 05-utils.zsh：一个入口覆盖「自动批处理[无参] + 手动单文件[传PDF] + -o 指定输出」。
+# 底层封装 mineru_to_md.py（切块 / 断点续传 / 每日额度自动处理）。
+
+# -----------------------------------------------------------------------------
+#  Conda/Mamba 初始化 (Conda/Mamba Initialization)
+# -----------------------------------------------------------------------------
+# >>> conda initialize >>>
+# !! Contents within this block are managed by 'conda init' !!
+__conda_setup="$("$HOME/miniforge3/bin/conda" 'shell.bash' 'hook' 2> /dev/null)"
+if [ $? -eq 0 ]; then
+    eval "$__conda_setup"
+else
+    if [ -f "$HOME/miniforge3/etc/profile.d/conda.sh" ]; then
+        . "$HOME/miniforge3/etc/profile.d/conda.sh"
+    else
+        export PATH="$HOME/miniforge3/bin:$PATH"
+    fi
+fi
+unset __conda_setup
+
+if [ -f "$HOME/miniforge3/etc/profile.d/mamba.sh" ]; then
+    . "$HOME/miniforge3/etc/profile.d/mamba.sh"
+fi
+# <<< conda initialize <<<
+
+# -----------------------------------------------------------------------------
+#  Terminal 集成 (Terminal Integration)
+# -----------------------------------------------------------------------------
+# Tabby Terminal 集成
+precmd() {
+  echo -n "\x1b]1337;CurrentDir=$(pwd)\x07"
+}
+
+# 自动 copy 功能：检测超算路径自动执行 copy 命令
+# 当输入以 $CLUSTER_HOME 开头的路径时，自动从 offline 下载
+autoload -z edit-command-line
+zle -N edit-command-line
+
+auto_copy_handler() {
+    local cmd="$BUFFER"
+
+    # 检测是否以 $CLUSTER_HOME/ 开头
+    if [[ "$cmd" =~ "^[[:space:]]*${CLUSTER_HOME}/" ]]; then
+        # 提取路径（去除前后空格）
+        local remote_path="${cmd##[[:space:]]}"
+        remote_path="${remote_path%%[[:space:]]}"
+
+        # 清空当前命令行
+        BUFFER=""
+
+        # 执行 copy 命令
+        echo "==> 检测到超算路径，自动执行 copy..."
+        copy "$remote_path"
+
+        # 重新显示提示符
+        zle reset-prompt
+        return 0
+    fi
+
+    # 不匹配则正常执行命令
+    zle .accept-line
+}
+
+zle -N accept-line auto_copy_handler
+
+# -----------------------------------------------------------------------------
+#  提示符初始化 (Prompt Initialization) - 必须在最后
+# -----------------------------------------------------------------------------
+# Starship 提示符 - 必须是文件的最后一行
+if command -v starship >/dev/null 2>&1; then
+    eval "$(starship init zsh)"
+fi
+
+# 模块加载成功标记
+export ZSH_MODULE_LOCAL_LOADED=1

@@ -1,0 +1,13 @@
+# 本地配置文件本身不入库，只放 template
+shell/98-local.zsh
+
+# 编辑器 / 系统
+*.swp
+*.swo
+.DS_Store
+.idea/
+.vscode/
+
+# 备份
+*.bak
+*~
